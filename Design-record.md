@@ -272,6 +272,15 @@ the Census 1 per-cell statistics `raw_sum`, `nnz`, `raw_mean_nnz`,
 `raw_variance_nnz`, and `n_measured_vars` (disposition rows 27 and 28). A
 numeric filter excludes a dataset when its range cannot contain a match.
 
+The writer stores the observed values of a category column as its categories,
+in sorted order and with no unused category. Thus the values in the catalog row
+are the categories of that `obs` column in the store, in the same order. This
+is true for each of the 18 category columns. The SDK reads only the codes of
+such a column from a store and takes the categories from the catalog row. The
+catalog builder refuses a store whose categories are all in use and have a
+different order. When a store has a different number of categories than the row
+lists, the SDK reads the categories from the store.
+
 The catalog does not contain a URI for a public store. The SDK calculates the
 URI from the dataset version and writer version. A private row can contain an
 explicit `store_uri`.
