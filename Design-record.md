@@ -164,7 +164,7 @@ that file each time that it opens a store.
 
 The writer writes `X` in anndata's default CSR (section 6.10). Plain CSR has no
 gene axis, so a one-gene read transfers the rows of the selected cells in full. A
-CSC copy next to the store can give a gene axis (section 6.8).
+CSC copy can give a gene axis (section 6.10).
 
 The SDK reads `obs_index` first. It skips a chunk when the index shows that the
 chunk has no matching cells. On the Census 1 human axis, the largest dataset
@@ -864,15 +864,13 @@ not join.
 ### 6.8 Compaction and other materializations
 
 A materialization is a second copy of data, grouped or encoded for one access
-pattern. It is next to the per-dataset stores and does not replace them. These
-are two examples:
+pattern. It does not replace the per-dataset stores. These are two examples:
 
-- A per-organism store for corpus-wide queries. Compaction combines stable
-  datasets into this store. The measurements of section 6.1 are the input for
-  this decision.
-- A gene-major (CSC) copy of `X` for each dataset, for gene queries. The copy is
-  a separate store next to the per-dataset store. The decision to write this copy
-  is open (section 6.10).
+- A per-organism store for corpus-wide queries, next to the per-dataset stores.
+  Compaction combines stable datasets into this store. The measurements of
+  section 6.1 are the input for this decision.
+- A gene-major (CSC) copy of `X` for each dataset, for gene queries. The decision
+  to write this copy and the place of the copy are open (section 6.10).
 
 The per-dataset stores stay the primary copy. Private data continues to use
 per-dataset stores, so the SDK must support the uncompacted path. The design
@@ -905,9 +903,19 @@ scattered marker panel. A plain anndata reader cannot open banded CSR, so the
 stores do not use it.
 
 A CSC copy of `X` gives a gene axis. CSC is an anndata encoding, and a plain
-anndata reader can open the copy. The copy is a materialization (section 6.8) in
-a separate store next to the per-dataset store. Each store keeps its CSR `X` with
-or without the copy. The decision to write the copy is open.
+anndata reader can open the copy. The decision to write the copy is open, and the
+place of the copy is open with it. There are two candidates:
+
+- A separate store next to the per-dataset store (section 6.8). This store can
+  come after the per-dataset store, and only for the datasets that gain from it.
+  The per-dataset store keeps its CSR `X` unchanged. The copy needs its own
+  address and its own entry in a release.
+- A layer of the per-dataset store. One address, one grant, and one release entry
+  then cover the two encodings. Each store then holds about 2.5 times the data of
+  `X`. A dataset that has a store gets the copy only in a new store, at a new
+  `writer_version`. In one form of this candidate, the store holds the CSR data
+  and the CSC data as two layers and no `X`. The SDK then puts one of them in `X`
+  for each query.
 
 A measurement on 103 stores compared a read from the copy with the row read:
 
