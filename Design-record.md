@@ -151,7 +151,7 @@ Each store is AnnData on Zarr v3. The tree shows one store and the files next to
 │   ├── <column>/           chunks of 8,192 rows, shards of 65,536 rows
 │   └── obs_index           values and numeric ranges for each chunk
 ├── var/                    the full pinned gene reference, and `measured` for the assayed genes
-├── X/                      raw counts, CSR; the encoding is open (section 6.10)
+├── X/                      raw counts, plain CSR (section 6.10)
 └── uns/                    the keys that the curation schema defines
 
 next to the store, in the same asset bucket:
@@ -162,10 +162,9 @@ The assayed gene set is a `var` column and not a field of the summary record. A
 list of 30,000 gene IDs adds about 0.5 MB to the root `zarr.json`. The SDK reads
 that file each time that it opens a store.
 
-Writer version 1 writes `X` in anndata's default CSR, and the encoding is open
-(section 6.10). Plain CSR has no gene axis. A one-gene read from plain CSR reads
-98.7 MB. The same read from banded CSR reads 0.51 MB. A whole-cell read costs the
-same in both.
+The writer writes `X` in anndata's default CSR (section 6.10). Plain CSR has no
+gene axis, so a one-gene read transfers the rows of the selected cells in full. A
+CSC copy next to the store can give a gene axis (section 6.8).
 
 The SDK reads `obs_index` first. It skips a chunk when the index shows that the
 chunk has no matching cells. On the Census 1 human axis, the largest dataset
@@ -704,9 +703,11 @@ per-dataset stores.
 
 ### 5.2 Expression-matrix encodings
 
-The `X` encoding is open (section 6.10). The tests compared banded CSR with
-plain CSR, gene-major CSC, and a dense array. Banded CSR used the least storage.
-A complete-cell read was within 0.4 percent of plain CSR.
+Each store holds `X` as plain CSR (section 6.10). The tests compared banded CSR
+with plain CSR, gene-major CSC, and a dense array. Banded CSR used the least
+storage. A complete-cell read was within 0.4 percent of plain CSR. In the test
+matrix, a one-gene read transferred 98.7 MB from plain CSR and 0.51 MB from banded
+CSR. A plain anndata reader cannot open banded CSR.
 
 ## 6. Open work
 
@@ -834,8 +835,9 @@ are two examples:
 - A per-organism store for corpus-wide queries. Compaction combines stable
   datasets into this store. The measurements of section 6.1 are the input for
   this decision.
-- A gene-major (CSC) copy of `X` for each dataset, for gene queries. Section
-  6.10 decides this copy together with the `X` encoding.
+- A gene-major (CSC) copy of `X` for each dataset, for gene queries. The copy is
+  a separate store next to the per-dataset store. The decision to write this copy
+  is open (section 6.10).
 
 The per-dataset stores stay the primary copy. Private data continues to use
 per-dataset stores, so the SDK must support the uncompacted path. The design
@@ -859,19 +861,32 @@ artifact under the same `dataset_version_id`. The key
 
 ### 6.10 `X` encoding
 
-Writer version 1 writes `X` in anndata's default CSR. Plain CSR has no gene
-axis, so a gene-selective read costs the whole matrix. Banded CSR recovers the
-axis for a one-gene read and gains little on a scattered marker panel.
-The Census 2 team decides the encoding with scverse, so that a plain anndata or
-anndataR reader can open the store. Every store written before the decision is
-rewritten at a new writer version.
+Each store holds `X` in anndata's default CSR. A plain anndata or anndataR reader
+must open a store, and this rule decides the encoding. Plain CSR has no gene axis,
+so a read of selected genes transfers the rows of the selected cells in full.
 
-CSC is an anndata encoding. A CSC copy of `X` in a separate store next to the
-per-dataset store gives a gene axis. A plain anndata reader can open it. In
-the test matrix, the CSC store used 115.1 MB and the CSR store used 98.7 MB. A
-one-gene read transferred 4.65 MB from CSC and 98.71 MB from CSR. For the test
-matrix, CSR plus the CSC copy used approximately 2.17 times the storage of CSR
-alone (section 6.8).
+Banded CSR recovers the gene axis for a one-gene read and gains little on a
+scattered marker panel. A plain anndata reader cannot open banded CSR, so the
+stores do not use it.
+
+A CSC copy of `X` gives a gene axis. CSC is an anndata encoding, and a plain
+anndata reader can open the copy. The copy is a materialization (section 6.8) in
+a separate store next to the per-dataset store. Each store keeps its CSR `X` with
+or without the copy. The decision to write the copy is open.
+
+A measurement on 103 stores compared a read from the copy with the row read:
+
+| Read | Copy against the row read |
+| --- | --- |
+| 1 gene | 3 to 30 times faster |
+| 20 genes | 2 to 17 times faster |
+| 2,000 genes, no cell filter | 0.89 times the wall time |
+| 2,000 genes with a cell filter | 1.1 to 14.7 times slower |
+
+The copy has no cell axis, so a read with a cell filter transfers the selected
+genes for all cells of each store. One copy is 1.5 to 1.6 times the size of `X`.
+An SDK that has the copy thus needs a rule that selects the row read or the copy
+for each query.
 
 ## 7. Decisions
 
