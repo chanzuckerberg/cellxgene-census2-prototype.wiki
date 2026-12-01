@@ -684,8 +684,10 @@ TileDB retirement.
 ### 5.1 One store for each organism and modality
 
 The alternative is seven stores, one for each organism and modality. A
-per-dataset store has approximately 50 kB of metadata. To open all 1,086 human
-stores, the SDK transfers 54 MB of metadata. A complete Census 1 query from the documentation can transfer 3.4 MB.
+per-dataset store has approximately 115 kB of consolidated metadata. To open all
+1,086 human stores, the SDK transfers 125 MB of metadata. These figures come from
+the stores of the October 2026 ingest. A complete Census 1 query from the
+documentation can transfer 3.4 MB.
 
 The per-dataset design has two requirements that are more important than this
 opening cost. Ingestion without a corpus build needs one store for each
@@ -727,15 +729,48 @@ measurement needs a full ingest.
    query set includes the documented filters, the harness query corpus, and
    Census 1 usage logs if they exist. The documented filters open 10, 45, 92,
    and 447 human stores.
-2. Open cost as a function of store count. The test opens N stores from inside
-   `us-west-2` at several concurrency levels. It records elapsed time, request
-   count, transferred data, throttling, and errors. To open one store, the SDK
-   reads about 50 kB of consolidated metadata for any store size. Thus copies of
-   existing stores are valid inputs for this test.
+2. Open cost as a function of store count. This measurement is complete. In
+   October 2026, the test opened 50 to 2,000 stores from inside `us-west-2`
+   with 1 thread and with 32 threads. The inputs were copies of 103 human
+   stores, and then the 1,086 human stores of a full ingest.
 
-The team names an elapsed-time limit for an interactive query before the test.
-If common queries exceed this limit, the per-organism store of section 6.8 moves
-forward.
+   To open one store, the SDK makes 4 requests and reads the consolidated
+   metadata of the store. In the stores of the test, this metadata is 95 to
+   385 kB, and its size does not depend on the number of cells. The open time
+   increases in proportion to the store count. A read of one dataset takes
+   about 3 s for each catalog size.
+
+   | Stores in the catalog | Open | All `obs` | Neutrophil query (stores read) |
+   |---|---|---|---|
+   | 100 | 1.9 s | 24.4 s | 7.6 s (12) |
+   | 500 | 9.4 s | 123.2 s | 40.1 s (67) |
+   | 1,000 | 19.0 s | 236.0 s | 82.0 s (135) |
+   | 2,000 | 38.2 s | 474.0 s | 165.8 s (267) |
+
+   Each time is the median of 3 runs with 32 threads on one instance with 16
+   vCPUs. With 1 thread, 2,000 stores open in 117.7 s (1 run). No run reported
+   a request error. The test did not count throttled requests.
+
+   The 1,086 human stores open in 21.4 s, and a read of all `obs` takes
+   270.9 s. Census 1 reads its `obs` for the same datasets in 18.9 s
+   (cellxgene-census 1.18.0, tiledbsoma 1.15.3). The two reads are not equal.
+   Census 1 reads 28 columns. In this test, Census 2 read each column of each
+   store, which is 19 to 80 columns. For the neutrophils of these datasets
+   (374,463 cells in 133 stores), Census 2 reads `obs` and `X` in 85.2 s.
+   Census 1 takes 61.6 s.
+
+   The Census 2 read of `obs` is limited by CPU in one Python process. In an
+   experiment outside the SDK, 8 processes open the 1,086 stores in 2.7 s and
+   read all `obs` in 96.7 s. Each process discards its result, so these times
+   do not include the transfer of the result to the caller.
+
+   These times come from the SDK read path of October 2026 (anndata 0.13.4,
+   zarr 3.4.0, obstore 0.11.1). They do not include the later changes to that
+   read path.
+
+The elapsed-time limit for an interactive query is open. After the Census 2
+team names the limit, the team compares these times with it. If common queries
+exceed the limit, the per-organism store of section 6.8 moves forward.
 
 ### 6.2 Per-cell `obs` frame
 
