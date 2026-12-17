@@ -24,7 +24,8 @@ address uses `dataset_version_id` and `writer_version`. The Census does not
 keep a second copy of the dataset data. The optional materializations of
 section 6.8 are the only exception.
 
-The catalog is in Parquet format. The catalog contains the metadata that the SDK
+The live catalog is in Parquet format, and a release holds a snapshot of it in
+AnnData-Zarr stores (section 3.3). The catalog contains the metadata that the SDK
 needs to exclude stores from a query. A release pins exact dataset versions and
 writer versions. It also pins the catalog state for that release.
 
@@ -248,8 +249,10 @@ release. An unresolved lookup returns an error.
 
 ## 2. Catalog
 
-The catalog is a Parquet table with one row for each dataset. Pandas, Polars,
+The live catalog is a Parquet table with one row for each dataset. Pandas, Polars,
 DuckDB, Arrow, and R can read this format without a Census-specific dependency.
+A release holds a snapshot of the catalog in one AnnData-Zarr store for each
+organism (section 3.3).
 
 ### 2.1 Catalog fields
 
@@ -405,19 +408,39 @@ separate triggers.
 │   └── dictionary.parquet      the live dictionary, append-only
 └── releases/2026-09-01/        the release builder writes this directory
     ├── manifest.json           written last, the completion signal
-    ├── catalog.parquet         snapshot of the live catalog
-    ├── dictionary.parquet      snapshot of the live dictionary
-    ├── presence/               one matrix for each organism
-    └── aggregates/             corpus-wide aggregates
+    └── census/                 one AnnData-Zarr store for each organism
+        ├── homo_sapiens.zarr   catalog snapshot, presence matrix, aggregates
+        └── mus_musculus.zarr
 ```
 
-The live dictionary is append-only. A release contains a snapshot of the live
-catalog and dictionary. The release also contains presence matrices and
-corpus-wide aggregates.
+The live dictionary is append-only. A release contains one AnnData-Zarr store
+for each organism. The store holds the snapshot of the live catalog for the
+datasets of that organism, the presence matrix, and the corpus-wide aggregates:
+
+- `obs` has one row for each dataset. It holds each catalog column that has one
+  value for each dataset.
+- `obsm["value_sets"]` is one boolean matrix with one row for each dataset and
+  one column for each value of an indexed catalog column. An entry is true when
+  the dataset contains that value. `uns["value_set_labels"]` gives the catalog
+  column and the value of each matrix column, so the labels take the place of a
+  dictionary copy in a release.
+- `uns["cell_counts"]` holds the cell counts of each dataset (section 2.1).
+- `uns["cell_obs_schema"]` lists the `obs` columns of the dataset stores and
+  their types.
+- `X` is the presence matrix, with one row for each dataset and one column for
+  each gene.
+- `var` holds the genes of the reference with the aggregates `nnz` and
+  `n_measured_obs`.
+
+Each array in `obs`, `obsm`, and `uns` is one chunk, so the SDK reads the
+catalog with a small number of requests. AnnData tools can open each organism
+store.
 
 The manifest lists the dataset versions and writer versions. It includes one
-content digest for each store. It also includes the gene reference version and
-digests for the other release files.
+content digest for each dataset store. It also includes the gene reference
+version and the SHA-256 of each file of the organism stores. The SDK calculates
+the SHA-256 of each file that it reads from an organism store and compares it
+with the digest in the manifest.
 
 The catalog builder runs after each ingestion or reconciliation run. It reads
 the summary record of each new store and the Discover response (section 2.3). It
@@ -431,10 +454,13 @@ The release builder assembles a release on demand. It reads the live catalog
 and dictionary at one point in time and the inventory of each store. It performs
 these operations without expression reads:
 
-1. It copies the catalog and dictionary into the release directory.
-2. It builds the presence matrices from the assayed gene sets.
-3. It builds the corpus-wide aggregates from the per-dataset files (section 3.4).
-4. It compares each store with its writer inventory and stops on a mismatch.
+1. It writes the catalog of each organism into the store of that organism.
+2. It builds the presence matrix of each organism from the assayed gene sets
+   and writes it as `X` of the store.
+3. It builds the corpus-wide aggregates from the per-dataset files (section
+   3.4) and writes them into `var` of the store.
+4. It compares each dataset store with its writer inventory and stops on a
+   mismatch.
 5. It publishes the manifest last, and then adds the release to the release
    index (section 3.5).
 
@@ -612,8 +638,9 @@ sequence describes an SDK query across one public release and one
 private catalog.
 
 1. The SDK reads each catalog and dictionary. It resolves a release through its
-   catalog snapshot. It reports an error if a `dataset_id` occurs in more than
-   one source.
+   catalog snapshot, which is in the organism stores of the release (section
+   3.3). The labels of those stores take the place of the dictionary. It
+   reports an error if a `dataset_id` occurs in more than one source.
 2. The SDK uses category bitmaps and numeric ranges to exclude datasets.
 3. The SDK checks organism, spatial type, and `gene_reference_version`
    compatibility.
